@@ -1,3 +1,9 @@
+#ifndef MMVQ_TURING_ROWS
+#define MMVQ_TURING_ROWS 4
+#endif
+#ifndef MMVQ_PASCAL_ROWS
+#define MMVQ_PASCAL_ROWS 4
+#endif
 #include "mmvq.cuh"
 #include "quantize.cuh"
 #include "unary.cuh"
@@ -651,6 +657,12 @@ static constexpr __host__ __device__ bool mmvq_two_rows_ncols1(ggml_type type) {
 }
 
 static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int ncols_dst, int table_id, bool small_k = false, int nwarps = 1) {
+    if (table_id == MMVQ_PARAMETERS_PASCAL_DP4A && ncols_dst == 1 && !small_k) {
+        return MMVQ_PASCAL_ROWS;
+    }
+    if (table_id == MMVQ_PARAMETERS_TURING && ncols_dst == 1 && !small_k && MMVQ_TURING_ROWS > 1) {
+        return MMVQ_TURING_ROWS;
+    }
     if (table_id == MMVQ_PARAMETERS_GENERIC || table_id == MMVQ_PARAMETERS_PASCAL_DP4A || table_id == MMVQ_PARAMETERS_GCN || table_id == MMVQ_PARAMETERS_TURING || table_id == MMVQ_PARAMETERS_GB10 || table_id == MMVQ_PARAMETERS_RDNA1) {
         switch (ncols_dst) {
             case 1:
