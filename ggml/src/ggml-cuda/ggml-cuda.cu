@@ -93,6 +93,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <thread>
+#include <chrono>
 #include <vector>
 
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
@@ -3514,7 +3516,10 @@ static bool ggml_cuda_graph_set_enabled(ggml_backend_cuda_context * cuda_ctx, co
     ggml_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
 
     if (graph->instances.empty()) {
-        if (ggml_cuda_info().devices[cuda_ctx->device].cc < GGML_CUDA_CC_VOLTA) {
+        // GGML_CUDA_GRAPHS_ANY_ARCH=1: graphs on Pascal too. On Windows the launch cost of each kernel is what limits
+        // decode there, not the architecture.
+        static const bool any_arch = getenv("GGML_CUDA_GRAPHS_ANY_ARCH") != nullptr;
+        if (!any_arch && ggml_cuda_info().devices[cuda_ctx->device].cc < GGML_CUDA_CC_VOLTA) {
             if (!graph->disable_due_to_gpu_arch && ggml_cuda_graph_debug_enabled()) {
                 GGML_LOG_DEBUG("%s: disabling CUDA graphs due to GPU architecture\n", __func__);
             }
@@ -3526,8 +3531,12 @@ static bool ggml_cuda_graph_set_enabled(ggml_backend_cuda_context * cuda_ctx, co
 }
 #endif // USE_CUDA_GRAPH
 
+// time of the last graph compute (us): the clock keeper runs only while it is recent, so idle GPUs drop their clocks
+static std::atomic<int64_t> clock_keeper_last_compute_us{0};
+
 static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
+    clock_keeper_last_compute_us.store(ggml_time_us(), std::memory_order_relaxed);
 
     ggml_cuda_set_device(cuda_ctx->device);
 
@@ -4945,11 +4954,62 @@ ggml_backend_reg_t ggml_backend_cuda_reg() {
     return &reg;
 }
 
+// With the layer split the GPUs work in turn: each one idles for most of a token and the driver drops its clocks.
+// Without admin rights they can't be locked, so one warp spins on a lowest-priority stream while the engine works.
+// GGML_CUDA_CLOCK_KEEPER=1 turns it on (=N: microseconds per kernel).
+static __global__ void clock_keeper_kernel(long long cycles) {
+    const long long t0 = clock64();
+    while (clock64() - t0 < cycles) { }
+}
+
+static void clock_keeper_start(int device) {
+    static const char * env = getenv("GGML_CUDA_CLOCK_KEEPER");
+    if (env == nullptr || atoi(env) == 0) {
+        return;
+    }
+    static std::mutex mtx;
+    static bool started[GGML_CUDA_MAX_DEVICES] = {};
+    std::lock_guard<std::mutex> lock(mtx);
+    if (started[device]) {
+        return;
+    }
+    started[device] = true;
+    const int us = atoi(env) > 1 ? atoi(env) : 200;
+    std::thread([device, us]() {
+        if (cudaSetDevice(device) != cudaSuccess) {
+            return;
+        }
+        int prio_lo = 0, prio_hi = 0;
+        cudaDeviceGetStreamPriorityRange(&prio_lo, &prio_hi);
+        cudaStream_t s;
+        if (cudaStreamCreateWithPriority(&s, cudaStreamNonBlocking, prio_lo) != cudaSuccess) {
+            return;
+        }
+        int khz = 0;
+        cudaDeviceGetAttribute(&khz, cudaDevAttrClockRate, device);
+        const long long cycles = (long long) khz * us / 1000;
+        GGML_LOG_INFO("%s: clock keeper active on device %d (%d us per kernel)\n", __func__, device, us);
+        while (true) {
+            if (ggml_time_us() - clock_keeper_last_compute_us.load(std::memory_order_relaxed) > 500000) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
+            for (int i = 0; i < 4; ++i) {
+                clock_keeper_kernel<<<1, 32, 0, s>>>(cycles);
+            }
+            if (cudaStreamSynchronize(s) != cudaSuccess) {
+                return;
+            }
+        }
+    }).detach();
+}
+
 ggml_backend_t ggml_backend_cuda_init(int device) {
     if (device < 0 || device >= ggml_backend_cuda_get_device_count()) {
         GGML_LOG_ERROR("%s: invalid device %d\n", __func__, device);
         return nullptr;
     }
+    clock_keeper_start(device);
 
     ggml_backend_cuda_context * ctx = new ggml_backend_cuda_context(device);
     if (ctx == nullptr) {
