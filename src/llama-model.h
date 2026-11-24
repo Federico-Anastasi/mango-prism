@@ -1082,6 +1082,11 @@ struct llama_model {
     // optional, runs after the scale pass
     virtual void post_arch_tensors(llama_model_loader &) {}
 
+    // the layers the split across devices counts, and the one whose weights each layer slot uses: a looped model has
+    // more slots than physical layers, and a slot's cache belongs on the device that holds its weights
+    virtual int n_layer_split() const { return hparams.n_layer_all; }
+    virtual int layer_slot_phys(int il) const { return il; }
+
 protected:
     llama_model_params params;
 
