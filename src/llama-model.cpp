@@ -1948,19 +1948,22 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     pimpl->dev_layer.resize(n_layer_all);
     // LLAMA_LAYER_DEVICES: the device of each layer the split counts, then optionally of the output, as indexes in the
     // device list (e.g. "1,1,0,0,2"). It replaces the proportional split, for a hand-made map measured on given GPUs.
+    // The map is for the main model: a model of another size or on other devices in the same process (a draft)
+    // keeps the proportional split.
     std::vector<int> layer_devices;
     if (const char * env = getenv("LLAMA_LAYER_DEVICES"); env != nullptr && *env != '\0' && !devices.empty()) {
-        for (const char * p = env; *p != '\0';) {
+        bool valid = true;
+        for (const char * p = env; *p != '\0' && valid;) {
             char * end = nullptr;
             const long d = strtol(p, &end, 10);
-            if (end == p || d < 0 || d >= (long) n_devices()) {
-                throw std::runtime_error(format("LLAMA_LAYER_DEVICES: \"%s\" is not a list of device indexes below %zu", env, n_devices()));
-            }
+            valid = end != p && d >= 0 && d < (long) n_devices();
             layer_devices.push_back((int) d);
             p = *end == ',' ? end + 1 : end;
         }
-        if ((int) layer_devices.size() != n_split && (int) layer_devices.size() != n_split + 1) {
-            throw std::runtime_error(format("LLAMA_LAYER_DEVICES: %zu devices for %d layers", layer_devices.size(), n_split));
+        if (!valid || ((int) layer_devices.size() != n_split && (int) layer_devices.size() != n_split + 1)) {
+            LLAMA_LOG_WARN("%s: LLAMA_LAYER_DEVICES \"%s\" does not fit %d layers on %zu devices: proportional split\n",
+                    __func__, env, n_split, n_devices());
+            layer_devices.clear();
         }
     }
     auto layer_dev_of = [&](int il) -> llama_model::impl::layer_dev {
