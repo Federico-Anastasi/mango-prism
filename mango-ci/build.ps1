@@ -89,6 +89,8 @@ try {
     Invoke-Native cmake --build $Build -j $Jobs --target llama-server --target llama-bench
 } finally { Pop-Location }
 
+# the zip takes every file of <Out>: one left by another build would go in it
+if ((Test-Path $Out) -and (Get-ChildItem $Out -Force | Select-Object -First 1)) { throw "$Out is not empty: give an empty or new folder" }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 Copy-Item "$Build\bin\*.dll", "$Build\bin\llama-server.exe", "$Build\bin\llama-bench.exe" $Out -Force
 

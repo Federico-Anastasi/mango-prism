@@ -12,7 +12,8 @@ permissions:
   contents: read
 
 env:
-  # The zips are named after the tag: prism2-b12986-78ab1ed-r2-win-cuda-12.zip (the app's catalog looks for this name).
+  # The zips are named after the tag: prism2-b12986-78ab1ed-r2-win-cuda-12.zip (the name Mango Code's engine catalog,
+  # launcher/mango-engines.json in its repository, looks for).
   NAME: ${{ github.ref_type == 'tag' && github.ref_name || 'prism2-test' }}
   VULKAN_VERSION: 1.4.357.0
 
@@ -71,7 +72,8 @@ jobs:
           path: zip
           merge-multiple: true
 
-      # The notes carry each zip's size and sha256, in the form mango-engines.json wants.
+      # The notes carry each zip's size and sha256, the two values an entry of Mango Code's engine catalog
+      # (launcher/mango-engines.json in its repository) holds.
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
