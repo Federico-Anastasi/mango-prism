@@ -1,9 +1,3 @@
-#ifndef MMVQ_TURING_ROWS
-#define MMVQ_TURING_ROWS 4
-#endif
-#ifndef MMVQ_PASCAL_ROWS
-#define MMVQ_PASCAL_ROWS 4
-#endif
 #include "mmvq.cuh"
 #include "quantize.cuh"
 #include "unary.cuh"
@@ -657,11 +651,8 @@ static constexpr __host__ __device__ bool mmvq_two_rows_ncols1(ggml_type type) {
 }
 
 static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int ncols_dst, int table_id, bool small_k = false, int nwarps = 1) {
-    if (table_id == MMVQ_PARAMETERS_PASCAL_DP4A && ncols_dst == 1 && !small_k) {
-        return MMVQ_PASCAL_ROWS;
-    }
-    if (table_id == MMVQ_PARAMETERS_TURING && ncols_dst == 1 && !small_k && MMVQ_TURING_ROWS > 1) {
-        return MMVQ_TURING_ROWS;
+    if ((table_id == MMVQ_PARAMETERS_PASCAL_DP4A || table_id == MMVQ_PARAMETERS_TURING) && ncols_dst == 1 && !small_k) {
+        return 4;
     }
     if (table_id == MMVQ_PARAMETERS_GENERIC || table_id == MMVQ_PARAMETERS_PASCAL_DP4A || table_id == MMVQ_PARAMETERS_GCN || table_id == MMVQ_PARAMETERS_TURING || table_id == MMVQ_PARAMETERS_GB10 || table_id == MMVQ_PARAMETERS_RDNA1) {
         switch (ncols_dst) {
@@ -844,6 +835,9 @@ static __global__ void mul_mat_vec_q(
 
     const block_q8_1 * y = ((const block_q8_1 *) vy) + sample_y*stride_sample_y + channel_y*stride_channel_y;
     const int kbx_offset = sample_x*stride_sample_x + channel_x*stride_channel_x + row0*stride_row_x;
+    // the last block of a matrix whose rows are not a multiple of rows_per_cuda_block reads its last row again instead of
+    // past the end of the matrix; those sums are not written
+    const int last_row = (int) stride_col_dst - 1 - row0;
 
     for (int kbx = tid / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
         const int kby = kbx * (qk/QK8_1); // y block index that aligns with kbx
@@ -876,12 +870,13 @@ static __global__ void mul_mat_vec_q(
         for (int j = 0; j < ncols_dst; ++j) {
 #pragma unroll
             for (int i = 0; i < rows_per_cuda_block; ++i) {
+                const int i_row = rows_per_cuda_block == 1 ? i : min(i, last_row);
                 tmp[j][i] += vec_dot_q_cuda(
-                    vx, &y[j*stride_col_y + kby], kbx_offset + i*stride_row_x + kbx, kqs);
+                    vx, &y[j*stride_col_y + kby], kbx_offset + i_row*stride_row_x + kbx, kqs);
                 if constexpr (has_fusion) {
                     if (use_gate) {
                         tmp_gate[j][i] += vec_dot_q_cuda(
-                            vgate, &y[j*stride_col_y + kby], kbx_offset + i*stride_row_x + kbx, kqs);
+                            vgate, &y[j*stride_col_y + kby], kbx_offset + i_row*stride_row_x + kbx, kqs);
                     }
                 }
             }

@@ -480,6 +480,8 @@ static ggml_cuda_device_info ggml_cuda_init() {
     library.reset();
 #endif // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 
+    // a GGML_CUDA_TU116 build runs these devices on the dp4a kernels, which is what the advice below is for
+#if !defined(GGML_CUDA_TU116)
     if (ggml_cuda_highest_compiled_arch(GGML_CUDA_CC_TURING) >= GGML_CUDA_CC_TURING && !turing_devices_without_mma.empty()) {
         GGML_LOG_INFO("The following devices will have suboptimal performance due to a lack of tensor cores:\n");
         for (size_t device_pos = 0; device_pos < turing_devices_without_mma.size(); device_pos++) {
@@ -495,6 +497,7 @@ static ggml_cuda_device_info ggml_cuda_init() {
             "Consider compiling with -DCMAKE_CUDA_ARCHITECTURES=\"61-virtual;80-virtual\" and -DGGML_CUDA_FORCE_MMQ=ON to force the use of the Pascal code for Turing.\n");
 #endif // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && CUDART_VERSION >= 13000
     }
+#endif // !defined(GGML_CUDA_TU116)
 
     for (int id = 0; id < info.device_count; ++id) {
         info.default_tensor_split[id] /= total_vram;
@@ -3518,7 +3521,10 @@ static bool ggml_cuda_graph_set_enabled(ggml_backend_cuda_context * cuda_ctx, co
     if (graph->instances.empty()) {
         // GGML_CUDA_GRAPHS_ANY_ARCH=1: graphs on Pascal too. On Windows the launch cost of each kernel is what limits
         // decode there, not the architecture.
-        static const bool any_arch = getenv("GGML_CUDA_GRAPHS_ANY_ARCH") != nullptr;
+        static const bool any_arch = [] {
+            const char * env = getenv("GGML_CUDA_GRAPHS_ANY_ARCH");
+            return env != nullptr && atoi(env) != 0;
+        }();
         if (!any_arch && ggml_cuda_info().devices[cuda_ctx->device].cc < GGML_CUDA_CC_VOLTA) {
             if (!graph->disable_due_to_gpu_arch && ggml_cuda_graph_debug_enabled()) {
                 GGML_LOG_DEBUG("%s: disabling CUDA graphs due to GPU architecture\n", __func__);
@@ -4954,6 +4960,7 @@ ggml_backend_reg_t ggml_backend_cuda_reg() {
     return &reg;
 }
 
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 // With the layer split the GPUs work in turn: each one idles for most of a token and the driver drops its clocks.
 // Without admin rights they can't be locked, so one warp spins on a lowest-priority stream while the engine works.
 // GGML_CUDA_CLOCK_KEEPER=1 turns it on (=N: microseconds per kernel).
@@ -5003,13 +5010,16 @@ static void clock_keeper_start(int device) {
         }
     }).detach();
 }
+#endif // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 
 ggml_backend_t ggml_backend_cuda_init(int device) {
     if (device < 0 || device >= ggml_backend_cuda_get_device_count()) {
         GGML_LOG_ERROR("%s: invalid device %d\n", __func__, device);
         return nullptr;
     }
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
     clock_keeper_start(device);
+#endif
 
     ggml_backend_cuda_context * ctx = new ggml_backend_cuda_context(device);
     if (ctx == nullptr) {
