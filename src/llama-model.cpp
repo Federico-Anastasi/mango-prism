@@ -30,6 +30,7 @@
 #include <cfloat>
 #include <cstdint>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
 #include <cmath>
 #include <functional>
@@ -1947,18 +1948,22 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     // assign the repeating layers to the devices according to the splits
     pimpl->dev_layer.resize(n_layer_all);
     // LLAMA_LAYER_DEVICES: the device of each layer the split counts, then optionally of the output, as indexes in the
-    // device list (e.g. "1,1,0,0,2"). It replaces the proportional split, for a hand-made map measured on given GPUs.
-    // The map is for the main model: a model of another size or on other devices in the same process (a draft)
-    // keeps the proportional split.
+    // device list (e.g. "1,1,0,0,2"). It replaces the proportional split of the layers -ngl offloads, for a hand-made map
+    // measured on given GPUs; the layers -ngl keeps on the CPU stay there. A map that does not fit the model (another size,
+    // other devices: a draft in the same process) leaves the proportional split.
     std::vector<int> layer_devices;
     if (const char * env = getenv("LLAMA_LAYER_DEVICES"); env != nullptr && *env != '\0' && !devices.empty()) {
         bool valid = true;
-        for (const char * p = env; *p != '\0' && valid;) {
+        // digits separated by single commas, nothing else
+        for (const char * p = env; valid;) {
             char * end = nullptr;
-            const long d = strtol(p, &end, 10);
-            valid = end != p && d >= 0 && d < (long) n_devices();
+            const long d = isdigit((unsigned char) *p) ? strtol(p, &end, 10) : -1;
+            valid = d >= 0 && d < (long) n_devices() && (*end == '\0' || (*end == ',' && end[1] != '\0'));
             layer_devices.push_back((int) d);
-            p = *end == ',' ? end + 1 : end;
+            if (!valid || *end == '\0') {
+                break;
+            }
+            p = end + 1;
         }
         if (!valid || ((int) layer_devices.size() != n_split && (int) layer_devices.size() != n_split + 1)) {
             LLAMA_LOG_WARN("%s: LLAMA_LAYER_DEVICES \"%s\" does not fit %d layers on %zu devices: proportional split\n",
@@ -1967,7 +1972,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         }
     }
     auto layer_dev_of = [&](int il) -> llama_model::impl::layer_dev {
-        if (il < (int) layer_devices.size()) {
+        const bool offloaded = il >= i_gpu_start && il - i_gpu_start < act_gpu_layers;
+        if (offloaded && il < (int) layer_devices.size()) {
             auto * dev = devices.at(layer_devices[il]).dev;
             return {dev, &pimpl->gpu_buft_list.at(dev)};
         }
@@ -2141,7 +2147,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     }
 
     if (llama_supports_gpu_offload()) {
-        const int n_gpu = std::min(n_gpu_layers, n_layer_all);
+        const int n_gpu = std::min(n_gpu_layers, n_layer_split());
 
         int n_repeating = n_gpu;
         if (n_repeating > 0) {
@@ -2150,8 +2156,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         }
         LLAMA_LOG_INFO("%s: offloading %d repeating layers to GPU\n", __func__, n_repeating);
 
-        const int max_backend_supported_layers = n_layer_all + 1;
-        const int max_offloadable_layers       = n_layer_all + 1;
+        const int max_backend_supported_layers = n_layer_split() + 1;
+        const int max_offloadable_layers       = n_layer_split() + 1;
 
         LLAMA_LOG_INFO("%s: offloaded %d/%d layers to GPU\n", __func__, std::min(n_gpu_layers, max_offloadable_layers), max_backend_supported_layers);
     }
