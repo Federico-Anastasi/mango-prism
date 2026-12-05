@@ -1,3 +1,30 @@
+> [!NOTE]
+> **prism2** is an engine for [Mango Code](https://github.com/Federico-Anastasi/mango-code): llama.cpp build b12986
+> (upstream commit `78ab1ed`) plus the changes on this branch. Mango Code downloads it by itself; you only need this
+> repository to build the engine or to run it by hand. It is for the optimized profiles of Qwen4-35B-A3B and
+> Inkling 2 Mini on Pascal and Turing graphics cards; for everything else the stock llama.cpp builds work as well.
+>
+> **What the branch adds to llama.cpp**
+> - CUDA graphs on Pascal (`GGML_CUDA_GRAPHS_ANY_ARCH=1`) and a clock keeper (`GGML_CUDA_CLOCK_KEEPER=1`) that keeps the
+>   GPUs from dropping their clocks between tokens when a model is split across several cards.
+> - Matrix-vector parameters tuned for Pascal and Turing.
+> - `GGML_CUDA_TU116`: GTX 16xx (TU116, no tensor cores) on the dp4a kernels instead of emulated `mma`.
+> - Qwen4 (`qwen4exp`): the fused sigmoid, scale and `DSV4_HC_POST` step, and sparse decode for a q8_0 K/V cache
+>   (upstream pull request #33682).
+> - Looped models (Inkling 2 Mini) are split across the cards by physical layer, so the cache of each later pass sits
+>   on the card that holds the weights it uses. `LLAMA_LAYER_DEVICES` (for example `2,2,0,0,1,1,2`) sets the card of
+>   each physical layer, and of the output when it has one more entry; a value that does not fit the model falls back
+>   to the proportional split.
+> - Graph reuse for models whose cache holds only K, also with several sequences.
+>
+> **Prebuilt Windows engines** (CPU, Vulkan, CUDA 12) are published as releases of this repository. A release name is the
+> upstream build and commit the branch starts from, `-r2` being the second release from the same upstream commit.
+> There are two CUDA 12 builds: `cuda-12`, and `cuda-12-gtx16` for a PC with a GTX 16xx and no RTX 20xx. The two families
+> have the same compute capability, so the kernels for one or the other are chosen when the engine is built.
+> Build it yourself with `mango-ci/build.ps1 -Variant cuda-12` (or `cuda-12-gtx16`, `cpu`, `vulkan`).
+>
+> License: MIT, as upstream. The original README follows.
+
 # llama.cpp
 
 ![llama.cpp](https://raw.githubusercontent.com/ggml-org/llama-brand/refs/heads/master/logo/svg/cover/llama-cpp/cover-llama-cpp-dark.svg)
